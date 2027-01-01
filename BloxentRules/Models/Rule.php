@@ -4,6 +4,7 @@ namespace Paymenter\Extensions\Others\BloxentRules\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Paymenter\Extensions\Others\BloxentRules\Facts;
 
 /** When this, and if that, then those. */
 class Rule extends Model
@@ -18,6 +19,7 @@ class Rule extends Model
     {
         // What was there before a rule was turned on is not touched by it.
         static::saving(function (self $one): void {
+            in_array($one->event, Facts::AGAIN, true) || $one->every = 0;
             if ($one->is_active && (! $one->since || $one->isDirty(['is_active', 'event', 'days']))) {
                 $one->since = now();
             }

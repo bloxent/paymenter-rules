@@ -14,6 +14,7 @@ use App\Models\ServiceCancellation;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -27,7 +28,7 @@ use Throwable;
 /** Sees what happens, and does what the rules say. Every rule does its work once for each thing. */
 class Runner
 {
-    public const array THENS = ['letter' => 'Write to the customer', 'team' => 'Write to your team', 'post' => 'Tell another program', 'ticket' => 'Sort the ticket', 'answer' => 'Answer in the ticket', 'credit' => 'Give credit', 'hold' => 'Do not turn the services off for some days'];
+    public const array THENS = ['letter' => 'Write to the customer', 'team' => 'Write to your team', 'post' => 'Tell another program', 'ticket' => 'Sort the ticket', 'answer' => 'Answer in the ticket', 'credit' => 'Give credit', 'hold' => 'Do not turn the services off for some days', 'again' => 'Try the payment again', 'late' => 'Put a late charge on the bill'];
 
     /** So many in one hour from one rule. More of them wait. */
     public static int $most = 500;
@@ -101,6 +102,11 @@ class Runner
                 report($e);
             }
         }
+        try {
+            Patience::clock();
+        } catch (Throwable $e) {
+            report($e);
+        }
         // Something ended in the middle. Better one time too few than twice.
         Run::where('state', 'running')->where('updated_at', '<', now()->subMinutes(15))->update(['state' => 'failed', 'said' => json_encode(['It was not finished.'])]);
         Post::where('state', 'sending')->where('updated_at', '<', now()->subMinutes(15))->update(['state' => 'waiting']);
@@ -121,9 +127,16 @@ class Runner
 
     private static function look(Rule $rule): void
     {
-        $days = $rule->days;
         // What became true while the shop was off is still found for three days, but nothing from before the rule.
         $from = now()->subDays(3)->max($rule->since);
+        // The first time, and after that every so many days.
+        for ($turn = 0; $turn < ($rule->every ? min(100, max(1, $rule->times)) : 1); $turn++) {
+            self::turn($rule, $from, $rule->days + $turn * $rule->every, $turn);
+        }
+    }
+
+    private static function turn(Rule $rule, CarbonInterface $from, int $days, int $turn): void
+    {
         $between = fn ($query, string $column, int $shift) => $query->whereBetween($column, [$from->copy()->addDays($shift), now()->addDays($shift)]);
         $some = match ($rule->event) {
             // Paymenter knows only the day. A bill is late when its day is over.
@@ -132,7 +145,7 @@ class Runner
             'service_age' => $between(Service::where('status', Service::STATUS_ACTIVE), 'created_at', -$days),
             'ticket_silent' => $between(Ticket::where('status', 'open'), 'updated_at', -$days),
         };
-        $some->limit(1000)->get()->each(fn (Model $one) => self::plan($rule, $one, $rule->event === 'ticket_silent' ? ':'.$one->updated_at->timestamp : ''));
+        $some->limit(1000)->get()->each(fn (Model $one) => self::plan($rule, $one, $rule->event === 'ticket_silent' ? ':'.$one->updated_at->timestamp : ($turn ? ':'.($turn + 1) : '')));
     }
 
     public static function run(Run $run): void
@@ -169,7 +182,8 @@ class Runner
         self::$busy = true;
         try {
             foreach ($rule->thens as $then) {
-                // One that does not work does not stop the others.
+                // One that does not work does not stop the others. And what one has changed, the next one knows.
+                $one = $one->fresh() ?? $one;
                 try {
                     $said[] = self::act($rule, $then, $one, true);
                 } catch (Refused $why) {
@@ -283,6 +297,12 @@ class Runner
                 }
 
                 return count($some)." services stay on for $days more days";
+
+            case 'again':
+                return Money::again($one, $really);
+
+            case 'late':
+                return Money::late($rule, $then, $one, $title(), $really);
         }
         throw new Refused('This rule wants something unknown.');
     }

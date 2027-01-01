@@ -41,7 +41,10 @@ class Facts
     ];
 
     /** Which of them a text may name. */
-    public const array PLACES = ['first_name', 'last_name', 'shop', 'number', 'amount', 'product', 'subject', 'link'];
+    public const array PLACES = ['first_name', 'last_name', 'shop', 'number', 'amount', 'product', 'subject', 'link', 'open', 'due', 'off'];
+
+    /** Those that can come back every so many days. */
+    public const array AGAIN = ['bill_late', 'service_age'];
 
     public static function find(string $event, int $id): ?Model
     {
@@ -148,17 +151,20 @@ class Facts
     public static function fill(string $text, Model $one, array $facts, bool $plain = false): string
     {
         $user = self::user($one);
-        $money = $facts['amount'] === null ? '' : (string) (new Price(['price' => $facts['amount'], 'currency' => Currency::find($facts['currency']) ?? Currency::first()]))->formatted->price;
+        $price = fn (?float $much): string => $much === null ? '' : (string) (new Price(['price' => $much, 'currency' => Currency::find($facts['currency']) ?? Currency::first()]))->formatted->price;
         $ticket = self::ticket($one);
         $service = self::services($one)[0] ?? null;
         $with = [
-            'first_name' => $user?->first_name, 'last_name' => $user?->last_name, 'shop' => config('app.name'), 'number' => $facts['number'], 'amount' => $money, 'product' => implode(', ', $facts['product']), 'subject' => $facts['subject'],
+            'first_name' => $user?->first_name, 'last_name' => $user?->last_name, 'shop' => config('app.name'), 'number' => $facts['number'], 'amount' => $price($facts['amount']), 'product' => implode(', ', $facts['product']), 'subject' => $facts['subject'],
             'link' => match (true) {
                 (bool) $ticket => route('tickets.show', $ticket),
                 $one instanceof Invoice => route('invoices.show', $one),
                 (bool) $service => route('services.show', $service),
                 default => route('home'),
             },
+            'open' => $price($one instanceof Invoice ? (float) $one->remaining : $facts['amount']),
+            'due' => ($one instanceof Invoice ? $one->due_at : $service?->expires_at)?->locale(app()->getLocale())->isoFormat('LL'),
+            'off' => $service ? Patience::day($service)?->locale(app()->getLocale())->isoFormat('LL') : null,
         ];
 
         return preg_replace_callback('/\{('.implode('|', self::PLACES).')\}/', fn (array $is): string => $is[1] === 'link' || $plain ? preg_replace('/\s+/u', ' ', (string) $with[$is[1]]) : self::quiet((string) $with[$is[1]]), $text);

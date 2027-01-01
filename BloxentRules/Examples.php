@@ -7,7 +7,7 @@ use App\Models\Currency;
 /** Rules to begin with. They come turned off. */
 class Examples
 {
-    public const array NAMES = ['welcome' => 'Say hello when the first server is on', 'friendly' => 'A friendly letter when a bill is three days late', 'urgent' => 'Tickets with "down" or "offline" come first', 'waiting' => 'Tell the team when a ticket waits for two days', 'large' => 'Tell the team about a large order', 'year' => 'A thank you with credit after one year', 'leaving' => 'Ask what went wrong when somebody leaves'];
+    public const array NAMES = ['welcome' => 'Say hello when the first server is on', 'friendly' => 'A friendly letter when a bill is three days late', 'urgent' => 'Tickets with "down" or "offline" come first', 'waiting' => 'Tell the team when a ticket waits for two days', 'large' => 'Tell the team about a large order', 'year' => 'A thank you with credit after one year', 'leaving' => 'Ask what went wrong when somebody leaves', 'again' => 'Try a payment three more times, every two days', 'charge' => 'A late charge of 2 % each week, 10 % at most', 'last' => 'Say on which day the server is turned off'];
 
     /** @return array<string, mixed> */
     public static function get(string $which, string $mail): array
@@ -24,6 +24,9 @@ class Examples
             'large' => ['event' => 'order_new', 'ifs' => [$if('amount', 'least', '100')], 'thens' => [$team('A large order: {amount}', '{first_name} {last_name} ordered {product}.')]],
             'year' => ['event' => 'service_age', 'days' => 365, 'ifs' => [], 'thens' => [['do' => 'credit', 'amount' => 5, 'currency' => config('settings.default_currency') ?: Currency::first()?->code], $letter('One year with us', "Hello {first_name},\n\n{product} is one year old today. Thank you. There is a little credit in your account.")]],
             'leaving' => ['event' => 'leave', 'ifs' => [], 'thens' => [$letter('What could we do better?', "Hello {first_name},\n\nyou have cancelled {product}. If you tell us in one sentence what was missing, we will read it.")]],
+            'again' => ['event' => 'bill_late', 'days' => 0, 'every' => 2, 'times' => 3, 'ifs' => [], 'thens' => [['do' => 'again']]],
+            'charge' => ['event' => 'bill_late', 'days' => 7, 'every' => 7, 'times' => 5, 'ifs' => [], 'thens' => [['do' => 'late', 'part' => 2, 'amount' => 0, 'currency' => config('settings.default_currency') ?: Currency::first()?->code, 'top' => 10, 'title' => 'Late charge for bill {number}'], $letter('There is a late charge on bill {number}', "Hello {first_name},\n\nbill {number} was due on {due} and is still open. With the late charge it is now {open}.\n\n[Pay it]({link})")]],
+            'last' => ['event' => 'bill_late', 'days' => 1, 'ifs' => [$if('services', 'least', '1')], 'thens' => [$letter('{product} will be turned off on {off}', "Hello {first_name},\n\n{open} for {product} is still open. Without a payment we turn it off on {off}. Your files stay for some time after that.\n\n[Pay it]({link})")]],
         }];
     }
 }

@@ -15,6 +15,7 @@ use Filament\Forms\Components\Toggle;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
 use Filament\Support\Enums\Width;
 use Filament\Tables\Columns\TextColumn;
@@ -49,6 +50,7 @@ class RuleResource extends Resource
         $about = fn (Get $get): string => Facts::EVENTS[$get('../../event')] ?? '';
         $ticket = fn (Get $get): bool => str_starts_with((string) $get('../../event'), 'ticket');
         $credit = fn (): bool => (bool) auth()->user()?->hasPermission('admin.credits.update');
+        $notes = fn (): bool => (bool) auth()->user()?->hasPermission('admin.adjustment_notes.create');
         $team = fn (): array => User::whereNotNull('role_id')->get()->pluck('name', 'id')->all();
 
         return $schema->columns(1)->components([
@@ -56,6 +58,9 @@ class RuleResource extends Resource
             Section::make('When')->columns(2)->schema([
                 Select::make('event')->label('This happens')->options(Facts::NAMES)->required()->live(),
                 TextInput::make('days')->label('How many days')->integer()->minValue(fn (Get $get): int => $get('event') === 'service_age' ? 1 : 0)->maxValue(3650)->default(3)->required()->visible(fn (Get $get): bool => in_array($get('event'), Facts::DAYS, true)),
+                Toggle::make('repeats')->label('And again')->live()->dehydrated(false)->inline(false)->afterStateHydrated(fn (Toggle $component, ?Rule $record) => $component->state((bool) $record?->every))->afterStateUpdated(fn (bool $state, Set $set) => $set('every', $state ? 7 : 0))->visible($again = fn (Get $get): bool => in_array($get('event'), Facts::AGAIN, true)),
+                TextInput::make('every')->label('Every so many days')->integer()->minValue(fn (Get $get): int => $get('repeats') ? 1 : 0)->maxValue(3650)->default(0)->required()->dehydratedWhenHidden()->visible($more = fn (Get $get): bool => $again($get) && $get('repeats')),
+                TextInput::make('times')->label('How often in all')->integer()->minValue(2)->maxValue(100)->default(3)->required()->visible($more),
                 TextInput::make('wait')->label('Then wait so many minutes')->integer()->minValue(0)->maxValue(525600)->default(0)->required()->helperText('The conditions are looked at after the wait. So "a new bill, 1440 minutes, state is pending" means: still open after a day.'),
             ]),
             Section::make('If')->description('Leave it empty, and it is always so.')->schema([
@@ -71,22 +76,29 @@ class RuleResource extends Resource
                     Select::make('do')->label('Do this')->required()->live()->columnSpanFull()->options(fn (Get $get): array => array_filter(Runner::THENS, fn (string $key): bool => match ($key) {
                         'ticket', 'answer' => $ticket($get),
                         'credit' => $credit(),
+                        'again' => in_array($get('../../event'), ['bill_late', 'bill_soon'], true),
+                        'late' => $notes() && $get('../../event') === 'bill_late',
                         'hold' => ! in_array($about($get), [User::class, ''], true),
                         default => true,
                     }, ARRAY_FILTER_USE_KEY))->helperText(fn (Get $get): ?string => match ($get('do')) {
                         'letter' => 'Customers can turn these letters off in their account. For news and offers many countries want a yes first.',
                         'credit' => 'Every customer gets it once for each time this happens. Think about whether somebody could make it happen on purpose.',
+                        'again' => 'With credit first, if there is enough, then with the card or account the customer has saved. Never twice in twelve hours.',
+                        'late' => 'It becomes a debit note beside the bill, which you can take back in Paymenter. What you may ask for, and whether a letter has to come first, depends on your country.',
+                        'hold' => 'For single products there is also the page Days of grace.',
                         default => null,
                     }),
                     TextInput::make('to')->label('To')->visible($is('team'))->required()->maxLength(500)->placeholder('team@example.com')->helperText('Commas between several.')->columnSpanFull(),
-                    TextInput::make('title')->label('Title')->visible($is('letter', 'team'))->required()->maxLength(200)->columnSpanFull(),
+                    TextInput::make('title')->label(fn (Get $get): string => $get('do') === 'late' ? 'What stands on the bill' : 'Title')->visible($is('letter', 'team', 'late'))->required()->maxLength(200)->columnSpanFull(),
                     Textarea::make('text')->label('Text')->visible($is('letter', 'team', 'answer'))->required()->rows(6)->maxLength(10000)->columnSpanFull(),
                     Select::make('member')->label(fn (Get $get): string => $get('do') === 'answer' ? 'In the name of' : 'Give it to')->visible($is('ticket', 'answer'))->required($is('answer'))->options($team)->searchable(),
                     Select::make('priority')->label('Priority')->visible($is('ticket'))->options(['low' => 'Low', 'medium' => 'Medium', 'high' => 'High']),
                     Select::make('department')->label('Department')->visible($is('ticket'))->options(fn (): array => ($all = array_values((array) config('settings.ticket_departments'))) ? array_combine($all, $all) : []),
                     Select::make('status')->label('State')->visible($is('ticket'))->options(['open' => 'Open', 'replied' => 'Replied', 'closed' => 'Closed']),
-                    TextInput::make('amount')->label('How much')->visible($is('credit'))->required()->numeric()->minValue(0.01)->maxValue(10000),
-                    Select::make('currency')->label('Money')->visible($is('credit'))->required()->options(fn (): array => Currency::pluck('name', 'code')->all())->default(fn (): ?string => config('settings.default_currency')),
+                    TextInput::make('part')->label('Percent of what is open')->visible($is('late'))->required()->numeric()->minValue(0)->maxValue(100)->default(0)->helperText('Without the charges that are on it already.'),
+                    TextInput::make('top')->label('Never more than so many percent of the bill')->visible($is('late'))->required()->numeric()->minValue(0.1)->maxValue(100)->default(10)->helperText('All charges together.'),
+                    TextInput::make('amount')->label(fn (Get $get): string => $get('do') === 'late' ? 'And always so much' : 'How much')->visible($is('credit', 'late'))->required()->numeric()->default(0)->minValue(fn (Get $get): float => $get('do') === 'late' ? 0 : 0.01)->maxValue(10000),
+                    Select::make('currency')->label('Money')->visible($is('credit', 'late'))->required()->options(fn (): array => Currency::pluck('name', 'code')->all())->default(fn (): ?string => config('settings.default_currency')),
                     TextInput::make('days')->label('How many days')->visible($is('hold'))->required()->integer()->minValue(1)->maxValue(30)->default(3),
                     TextInput::make('url')->label('Address')->visible($is('post'))->required()->maxLength(1000)->placeholder('https://')->columnSpanFull()->rule(fn (): \Closure => function (string $name, mixed $value, \Closure $fail): void {
                         Web::address((string) $value) || $fail('This address is not reachable from outside, or has no https.');
@@ -105,7 +117,7 @@ class RuleResource extends Resource
             ->emptyStateHeading('No rules yet')->emptyStateDescription('Begin with an example, or write your own.')
             ->columns([
                 TextColumn::make('name')->label('Name')->searchable()->wrap(),
-                TextColumn::make('event')->label('When')->formatStateUsing(fn (Rule $record): string => Facts::NAMES[$record->event] ?? $record->event)->description(fn (Rule $record): ?string => implode(', ', array_filter([in_array($record->event, Facts::DAYS, true) ? "$record->days days" : null, $record->wait ? "then $record->wait minutes" : null])) ?: null),
+                TextColumn::make('event')->label('When')->formatStateUsing(fn (Rule $record): string => Facts::NAMES[$record->event] ?? $record->event)->description(fn (Rule $record): ?string => implode(', ', array_filter([in_array($record->event, Facts::DAYS, true) ? "$record->days days" : null, $record->every ? "$record->times times, every $record->every days" : null, $record->wait ? "then $record->wait minutes" : null])) ?: null),
                 TextColumn::make('does')->label('Then')->state(fn (Rule $record): string => implode(', ', array_map(fn (array $one): string => Runner::THENS[$one['do'] ?? ''] ?? '', $record->thens)))->wrap(),
                 TextColumn::make('good')->label('Done')->description(fn (Rule $record): ?string => $record->bad ? "$record->bad did not work" : null),
                 ToggleColumn::make('is_active')->label('On')->disabled(fn (Rule $record): bool => ! auth()->user()?->can('update', $record)),
